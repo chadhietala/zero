@@ -1,0 +1,14 @@
+shape Counter {
+    value: i32,
+}
+
+pub fun main(world: World) -> Void raises {
+    let mut c: Counter = Counter { value: 0 }
+    let bump = fun[&mut c](amount: i32) -> Void {
+        c.value = c.value + amount
+    }
+    bump(7)
+    if c.value == 7 {
+        check world.out.write("closure mutref capture ok\n")
+    }
+}

@@ -2569,6 +2569,7 @@ static const char *expr_type(const Program *program, const Expr *expr, Scope *sc
     }
     case EXPR_BOOL: return "Bool";
     case EXPR_NULL: return "Null";
+    case EXPR_FUN_LITERAL: return "Unknown";
     case EXPR_IDENT: {
       const char *type = scope_type(scope, expr->text);
       if (type) return type;
@@ -2959,6 +2960,8 @@ static bool check_expr_expected(const Program *program, const Expr *expr, Scope 
     return set_diag_detail(diag, 3017, "null requires an explicit Maybe<T> context", expr->line, expr->column, "Maybe<T>", expected ? expected : "untyped null", "add a Maybe<T> annotation or use a non-null value");
   }
   switch (expr->kind) {
+    case EXPR_FUN_LITERAL:
+      return set_diag_detail(diag, 3003, "closure literal was not lifted before checking", expr->line, expr->column, "shape literal after closure lifting", "raw closure literal", "this is a compiler bug; please report the closure expression");
     case EXPR_IDENT:
       if (!scope_has(scope, expr->text) && !function_exists(program, expr->text) && !is_builtin_value(expr->text)) {
         char message[256];
@@ -3143,6 +3146,30 @@ static bool check_expr_expected(const Program *program, const Expr *expr, Scope 
       return true;
     }
     case EXPR_CALL:
+      // Closure call sugar: f(args) where f is a local of a shape type with a `call` method
+      // becomes f.call(args).
+      if (expr->left && expr->left->kind == EXPR_IDENT &&
+          strcmp(expr->left->text, "expect") != 0 &&
+          !find_function(program, expr->left->text)) {
+        const char *local_type = scope_type(scope, expr->left->text);
+        if (local_type) {
+          char base_type[192];
+          strip_ref_like_type(local_type, base_type, sizeof(base_type));
+          const Shape *closure_shape = find_shape_for_type(program, base_type);
+          if (closure_shape && find_shape_method_decl(closure_shape, "call")) {
+            Expr *receiver = calloc(1, sizeof(Expr));
+            receiver->kind = EXPR_IDENT;
+            receiver->text = z_strdup(expr->left->text);
+            receiver->line = expr->left->line;
+            receiver->column = expr->left->column;
+            Expr *member = expr->left;
+            member->kind = EXPR_MEMBER;
+            member->left = receiver;
+            free(member->text);
+            member->text = z_strdup("call");
+          }
+        }
+      }
       if (expr->left && expr->left->kind == EXPR_IDENT && strcmp(expr->left->text, "expect") == 0) {
         if (expr->args.len != 1) return set_diag_detail(diag, 3004, "expect requires one Bool argument", expr->line, expr->column, "expect(condition)", "wrong argument count", "pass exactly one Bool condition");
         if (!check_expr_expected(program, expr->args.items[0], scope, diag, "Bool")) return false;
@@ -4547,9 +4574,199 @@ static bool validate_c_imports(const Program *program, ZDiag *diag) {
   return true;
 }
 
+typedef struct {
+  char **names;
+  char **types;
+  size_t len;
+  size_t cap;
+} ResolveScope;
+
+static void resolve_scope_push(ResolveScope *scope, const char *name, const char *type) {
+  if (!name) return;
+  if (scope->len + 1 > scope->cap) {
+    scope->cap = scope->cap == 0 ? 16 : scope->cap * 2;
+    scope->names = realloc(scope->names, scope->cap * sizeof(char *));
+    scope->types = realloc(scope->types, scope->cap * sizeof(char *));
+  }
+  scope->names[scope->len] = z_strdup(name);
+  scope->types[scope->len] = z_strdup(type ? type : "Unknown");
+  scope->len++;
+}
+
+static void resolve_scope_free(ResolveScope *scope) {
+  for (size_t i = 0; i < scope->len; i++) {
+    free(scope->names[i]);
+    free(scope->types[i]);
+  }
+  free(scope->names);
+  free(scope->types);
+  scope->names = NULL;
+  scope->types = NULL;
+  scope->len = 0;
+  scope->cap = 0;
+}
+
+static const char *resolve_scope_lookup(const ResolveScope *scope, const char *name) {
+  if (!name) return NULL;
+  for (size_t i = scope->len; i > 0; i--) {
+    if (scope->names[i - 1] && strcmp(scope->names[i - 1], name) == 0) return scope->types[i - 1];
+  }
+  return NULL;
+}
+
+static Shape *find_synthetic_closure_shape(Program *program, const char *name) {
+  if (!program || !name) return NULL;
+  for (size_t i = 0; i < program->shapes.len; i++) {
+    if (program->shapes.items[i].name && strcmp(program->shapes.items[i].name, name) == 0) return &program->shapes.items[i];
+  }
+  return NULL;
+}
+
+static void resolve_closure_placeholders_in_expr(Program *program, Expr *expr, ResolveScope *scope);
+
+static void resolve_closure_placeholders_in_stmts(Program *program, StmtVec *body, ResolveScope *scope);
+
+static void resolve_closure_placeholder_shape(Program *program, Shape *shape, ResolveScope *scope) {
+  (void)program;
+  if (!shape) return;
+  for (size_t i = 0; i < shape->fields.len; i++) {
+    Param *field = &shape->fields.items[i];
+    if (!field->type) continue;
+    int mode = -1;
+    if (strncmp(field->type, "__cv@", 5) == 0) mode = 0;
+    else if (strncmp(field->type, "__cr@", 5) == 0) mode = 1;
+    else if (strncmp(field->type, "__cm@", 5) == 0) mode = 2;
+    if (mode < 0) continue;
+    const char *capname = field->type + 5;
+    const char *resolved = resolve_scope_lookup(scope, capname);
+    char *new_type = NULL;
+    if (resolved) {
+      ZBuf buf;
+      zbuf_init(&buf);
+      if (mode == 1) zbuf_appendf(&buf, "ref<%s>", resolved);
+      else if (mode == 2) zbuf_appendf(&buf, "mutref<%s>", resolved);
+      else zbuf_append(&buf, resolved);
+      new_type = buf.data;
+    } else {
+      new_type = z_strdup("Unknown");
+    }
+    free(field->type);
+    field->type = new_type;
+  }
+}
+
+static void resolve_closure_placeholders_in_expr(Program *program, Expr *expr, ResolveScope *scope) {
+  if (!expr) return;
+  if (expr->kind == EXPR_SHAPE_LITERAL && expr->text && strncmp(expr->text, "__zero_closure_", 15) == 0) {
+    Shape *shape = find_synthetic_closure_shape(program, expr->text);
+    resolve_closure_placeholder_shape(program, shape, scope);
+  }
+  resolve_closure_placeholders_in_expr(program, expr->left, scope);
+  resolve_closure_placeholders_in_expr(program, expr->right, scope);
+  for (size_t i = 0; i < expr->args.len; i++) {
+    resolve_closure_placeholders_in_expr(program, expr->args.items[i], scope);
+  }
+  for (size_t i = 0; i < expr->fields.len; i++) {
+    resolve_closure_placeholders_in_expr(program, expr->fields.items[i].value, scope);
+  }
+}
+
+static void resolve_closure_placeholders_in_stmts(Program *program, StmtVec *body, ResolveScope *scope) {
+  if (!body) return;
+  size_t mark = scope->len;
+  for (size_t i = 0; i < body->len; i++) {
+    Stmt *stmt = body->items[i];
+    if (!stmt) continue;
+    resolve_closure_placeholders_in_expr(program, stmt->target, scope);
+    resolve_closure_placeholders_in_expr(program, stmt->expr, scope);
+    resolve_closure_placeholders_in_expr(program, stmt->range_end, scope);
+    if (stmt->kind == STMT_LET && stmt->name) {
+      const char *binding_type = stmt->type;
+      if (!binding_type && stmt->expr && stmt->expr->kind == EXPR_SHAPE_LITERAL && stmt->expr->text) {
+        binding_type = stmt->expr->text;
+      }
+      if (binding_type) resolve_scope_push(scope, stmt->name, binding_type);
+    }
+    if (stmt->then_body.len > 0 || stmt->else_body.len > 0) {
+      size_t branch_mark = scope->len;
+      resolve_closure_placeholders_in_stmts(program, &stmt->then_body, scope);
+      while (scope->len > branch_mark) {
+        scope->len--;
+        free(scope->names[scope->len]);
+        free(scope->types[scope->len]);
+      }
+      resolve_closure_placeholders_in_stmts(program, &stmt->else_body, scope);
+      while (scope->len > branch_mark) {
+        scope->len--;
+        free(scope->names[scope->len]);
+        free(scope->types[scope->len]);
+      }
+    }
+    if (stmt->kind == STMT_FOR && stmt->name) {
+      size_t loop_mark = scope->len;
+      resolve_scope_push(scope, stmt->name, "i32");
+      resolve_closure_placeholders_in_stmts(program, &stmt->then_body, scope);
+      while (scope->len > loop_mark) {
+        scope->len--;
+        free(scope->names[scope->len]);
+        free(scope->types[scope->len]);
+      }
+    }
+    for (size_t arm_index = 0; arm_index < stmt->match_arms.len; arm_index++) {
+      MatchArm *arm = &stmt->match_arms.items[arm_index];
+      size_t arm_mark = scope->len;
+      if (arm->payload_name) resolve_scope_push(scope, arm->payload_name, "Unknown");
+      resolve_closure_placeholders_in_expr(program, arm->guard, scope);
+      resolve_closure_placeholders_in_stmts(program, &arm->body, scope);
+      while (scope->len > arm_mark) {
+        scope->len--;
+        free(scope->names[scope->len]);
+        free(scope->types[scope->len]);
+      }
+    }
+  }
+  while (scope->len > mark) {
+    scope->len--;
+    free(scope->names[scope->len]);
+    free(scope->types[scope->len]);
+  }
+}
+
+static void resolve_closure_placeholders_in_function(Program *program, Function *fun) {
+  if (!fun) return;
+  ResolveScope scope = {0};
+  for (size_t i = 0; i < fun->params.len; i++) {
+    resolve_scope_push(&scope, fun->params.items[i].name, fun->params.items[i].type);
+  }
+  resolve_closure_placeholders_in_stmts(program, &fun->body, &scope);
+  resolve_scope_free(&scope);
+}
+
+static void resolve_closure_placeholders(Program *program) {
+  if (!program) return;
+  for (size_t i = 0; i < program->functions.len; i++) {
+    resolve_closure_placeholders_in_function(program, &program->functions.items[i]);
+  }
+  for (size_t s = 0; s < program->shapes.len; s++) {
+    Shape *shape = &program->shapes.items[s];
+    if (shape->name && strncmp(shape->name, "__zero_closure_", 15) == 0) continue;
+    for (size_t m = 0; m < shape->methods.len; m++) {
+      resolve_closure_placeholders_in_function(program, &shape->methods.items[m]);
+    }
+  }
+  for (size_t s = 0; s < program->shapes.len; s++) {
+    Shape *shape = &program->shapes.items[s];
+    if (!shape->name || strncmp(shape->name, "__zero_closure_", 15) != 0) continue;
+    for (size_t m = 0; m < shape->methods.len; m++) {
+      resolve_closure_placeholders_in_function(program, &shape->methods.items[m]);
+    }
+  }
+}
+
 bool z_check_program(const Program *program, ZDiag *diag) {
   meta_cache_free();
   if (!current_check_target) current_check_target = z_find_target(z_host_target());
+  resolve_closure_placeholders((Program *)program);
   current_type_program = program;
   const Function *main_fun = NULL;
   bool has_test = false;

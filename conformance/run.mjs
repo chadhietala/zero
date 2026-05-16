@@ -321,6 +321,12 @@ for (const fixture of [
   "conformance/native/pass/match-choice-fallback.0",
   "conformance/check/pass/memory-types.0",
   "conformance/check/pass/checker-type-forms.0",
+  "conformance/check/pass/closure-no-capture.0",
+  "conformance/check/pass/closure-value-capture.0",
+  "conformance/check/pass/closure-ref-capture.0",
+  "conformance/check/pass/closure-mutref-capture.0",
+  "conformance/check/pass/closure-raises.0",
+  "conformance/check/pass/closure-multiple-captures.0",
   "conformance/check/pass/package",
   "conformance/check/pass/imports",
   "examples/memory-package",
@@ -1257,6 +1263,18 @@ assert.notEqual(publicConstMissingTypeJson.code, 0);
 const publicConstMissingTypeBody = JSON.parse(publicConstMissingTypeJson.stdout);
 assert.equal(publicConstMissingTypeBody.diagnostics[0].code, "PUB001");
 assert.equal(publicConstMissingTypeBody.diagnostics[0].repair.id, "add-public-api-type");
+
+const closureCallArgJson = await execFileAsync(zero, ["check", "--json", "conformance/check/fail/closure-call-arg-type.0"]).catch((error) => error);
+assert.notEqual(closureCallArgJson.code, 0);
+const closureCallArgBody = JSON.parse(closureCallArgJson.stdout);
+assert.equal(closureCallArgBody.diagnostics[0].code, "TYP001");
+assert.match(closureCallArgBody.diagnostics[0].message, /incompatible type/);
+
+const closureUncheckedRaisesJson = await execFileAsync(zero, ["check", "--json", "conformance/check/fail/closure-unchecked-raises.0"]).catch((error) => error);
+assert.notEqual(closureUncheckedRaisesJson.code, 0);
+const closureUncheckedRaisesBody = JSON.parse(closureUncheckedRaisesJson.stdout);
+assert.equal(closureUncheckedRaisesBody.diagnostics[0].code, "ERR003");
+assert.match(closureUncheckedRaisesBody.diagnostics[0].message, /fallible/);
 
 const genericOwnedContainerJson = await execFileAsync(zero, ["check", "--json", "conformance/check/fail/generic-owned-container.0"]).catch((error) => error);
 assert.notEqual(genericOwnedContainerJson.code, 0);

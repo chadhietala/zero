@@ -1,0 +1,7 @@
+pub fun main(world: World) -> Void raises {
+    let inc = fun(x: i32) -> i32 { return x + 1 }
+    let r = inc(40)
+    if r == 41 {
+        check world.out.write("closure no capture ok\n")
+    }
+}

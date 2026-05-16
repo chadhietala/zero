@@ -66,6 +66,7 @@ Build JSON reports `profileSemantics` and `profileBudget`. Size JSON adds `sizeB
 | `type-alias.0` | `type Alias = ExistingType` as compile-time spelling | `bin/zero check examples/type-alias.0` |
 | `static-method.0` | static shape method namespace calls without dispatch | `bin/zero check examples/static-method.0` |
 | `static-interface.0` | static interface constraints over generic functions with direct calls | `bin/zero check examples/static-interface.0` |
+| `closure.0` | anonymous `fun` closures with optional `[captures]` and `f(args)` call sugar | `bin/zero check examples/closure.0` |
 | `fallibility.0` | `raise`, `check`, and explicit `raises { ... }` error sets | `bin/zero build --emit exe --target linux-musl-x64 examples/fallibility.0 --out .zero/out/fallibility && ./.zero/out/fallibility` |
 | `ownership-cleanup.0` | `owned<T>` cleanup, canonical `drop`, and `defer` at lexical scope exit | `bin/zero build --emit exe --target linux-musl-x64 examples/ownership-cleanup.0 --out .zero/out/ownership-cleanup && ./.zero/out/ownership-cleanup` |
 

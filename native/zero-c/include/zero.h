@@ -66,11 +66,13 @@ typedef enum {
   EXPR_RESCUE,
   EXPR_META,
   EXPR_SHAPE_LITERAL,
-  EXPR_ARRAY_LITERAL
+  EXPR_ARRAY_LITERAL,
+  EXPR_FUN_LITERAL
 } ExprKind;
 
 typedef struct Expr Expr;
 typedef struct TypeArg TypeArg;
+struct Function;
 
 typedef struct {
   char *name;
@@ -115,6 +117,7 @@ struct Expr {
   ExprVec args;
   TypeArgVec type_args;
   FieldInitVec fields;
+  struct Function *closure_fn;
   int line;
   int column;
 };
@@ -191,7 +194,7 @@ struct Stmt {
   int column;
 };
 
-typedef struct {
+typedef struct Function {
   char *name;
   char *test_name;
   char *return_type;

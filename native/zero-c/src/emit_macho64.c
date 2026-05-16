@@ -1451,8 +1451,9 @@ bool z_emit_macho64_exe_from_ir(const IrProgram *program, ZBuf *out, ZDiag *diag
   const uint32_t libsystem_cmd_size = 56;
   const uint32_t main_cmd_size = 24;
   const uint32_t build_version_cmd_size = 24;
+  const uint32_t uuid_cmd_size = 24;
   const uint32_t code_signature_cmd_size = 16;
-  const uint32_t sizeofcmds = pagezero_cmd_size + text_segment_cmd_size + linkedit_cmd_size + dyld_info_cmd_size + dylinker_cmd_size + libsystem_cmd_size + main_cmd_size + build_version_cmd_size + code_signature_cmd_size;
+  const uint32_t sizeofcmds = pagezero_cmd_size + text_segment_cmd_size + linkedit_cmd_size + dyld_info_cmd_size + dylinker_cmd_size + libsystem_cmd_size + main_cmd_size + build_version_cmd_size + uuid_cmd_size + code_signature_cmd_size;
   const uint32_t text_offset = (uint32_t)macho_align(header_size + sizeofcmds, 16);
   const uint32_t rodata_offset = has_rodata ? (uint32_t)macho_align(text_offset + text.len, 8) : 0;
   for (size_t i = 0; i < ctx.data_patch_len; i++) {
@@ -1490,7 +1491,7 @@ bool z_emit_macho64_exe_from_ir(const IrProgram *program, ZBuf *out, ZDiag *diag
   append_u32le(out, 0x0100000cu);      // CPU_TYPE_ARM64
   append_u32le(out, 0);                // CPU_SUBTYPE_ARM64_ALL
   append_u32le(out, 2);                // MH_EXECUTE
-  append_u32le(out, 9);                // ncmds
+  append_u32le(out, 10);               // ncmds
   append_u32le(out, sizeofcmds);
   append_u32le(out, 0x200085);         // MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE
   append_u32le(out, 0);
@@ -1591,6 +1592,27 @@ bool z_emit_macho64_exe_from_ir(const IrProgram *program, ZBuf *out, ZDiag *diag
   append_u32le(out, 0x000b0000);       // macOS 11.0.0
   append_u32le(out, 0);
   append_u32le(out, 0);
+
+  append_u32le(out, 0x1b);             // LC_UUID
+  append_u32le(out, uuid_cmd_size);
+  {
+    unsigned char uuid[16];
+    uint64_t h1 = 0xcbf29ce484222325ull;
+    uint64_t h2 = 0x100000001b3ull;
+    const unsigned char *text_bytes = (const unsigned char *)text.data;
+    for (size_t i = 0; i < text.len; i++) {
+      h1 ^= text_bytes[i];
+      h1 *= 0x100000001b3ull;
+      h2 = (h2 + text_bytes[i]) * 0xc6a4a7935bd1e995ull;
+    }
+    h1 ^= (uint64_t)text.len;
+    h2 ^= (uint64_t)segment_file_size;
+    for (int i = 0; i < 8; i++) uuid[i] = (unsigned char)((h1 >> (i * 8)) & 0xffu);
+    for (int i = 0; i < 8; i++) uuid[8 + i] = (unsigned char)((h2 >> (i * 8)) & 0xffu);
+    uuid[6] = (unsigned char)((uuid[6] & 0x0fu) | 0x40u);  // version 4
+    uuid[8] = (unsigned char)((uuid[8] & 0x3fu) | 0x80u);  // variant RFC 4122
+    append_bytes(out, (const char *)uuid, 16);
+  }
 
   append_u32le(out, 0x1d);             // LC_CODE_SIGNATURE
   append_u32le(out, code_signature_cmd_size);

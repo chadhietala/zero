@@ -1,0 +1,13 @@
+// Closures are anonymous functions written with the `fun` keyword.
+// Captures, if any, go in `[...]` right after `fun` and use the same
+// `&` / `&mut` borrow forms as the rest of the language.
+
+pub fun main(world: World) -> Void raises {
+    let inc = fun(x: i32) -> i32 { return x + 1 }
+    let bias: i32 = 10
+    let bump = fun[bias](x: i32) -> i32 { return x + bias }
+
+    if inc(40) == 41 && bump(40) == 50 {
+        check world.out.write("closures ok\n")
+    }
+}

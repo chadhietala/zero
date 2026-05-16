@@ -7,7 +7,15 @@ cd "$root"
 out=".zero/sanitizer/zero"
 mkdir -p "$(dirname "$out")"
 
-cc -std=c11 -Wall -Wextra -Wpedantic -g -O1 -fsanitize=address,undefined -I native/zero-c/include native/zero-c/src/*.c -o "$out"
+# Apple's libsystem on recent macOS deadlocks AddressSanitizer's init through
+# dyld_shared_cache_iterate_text_swift. Use UndefinedBehaviorSanitizer only on
+# Darwin; combine with AddressSanitizer on other hosts (e.g. Linux CI).
+sanitize_flags="-fsanitize=address,undefined"
+if [[ "$(uname)" == "Darwin" ]]; then
+  sanitize_flags="-fsanitize=undefined"
+fi
+
+cc -std=c11 -Wall -Wextra -Wpedantic -g -O1 $sanitize_flags -I native/zero-c/include native/zero-c/src/*.c -o "$out"
 
 "$out" --version >/dev/null
 "$out" check examples/hello.0 >/dev/null

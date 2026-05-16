@@ -1,0 +1,12 @@
+shape Config {
+    delta: i32,
+}
+
+pub fun main(world: World) -> Void raises {
+    let cfg: Config = Config { delta: 5 }
+    let lookup = fun[&cfg](x: i32) -> i32 { return x + cfg.delta }
+    let r = lookup(40)
+    if r == 45 {
+        check world.out.write("closure ref capture ok\n")
+    }
+}

@@ -1,0 +1,12 @@
+pub fun main(world: World) -> Void raises { Bad } {
+    let validate = fun(ok: Bool) -> i32 raises { Bad } {
+        if ok == false {
+            raise Bad
+        }
+        return 42
+    }
+    let r = check validate(true)
+    if r == 42 {
+        check world.out.write("closure raises ok\n")
+    }
+}

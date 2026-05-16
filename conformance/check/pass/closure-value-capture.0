@@ -1,0 +1,8 @@
+pub fun main(world: World) -> Void raises {
+    let bias: i32 = 10
+    let bump = fun[bias](x: i32) -> i32 { return x + bias }
+    let r = bump(40)
+    if r == 50 {
+        check world.out.write("closure value capture ok\n")
+    }
+}

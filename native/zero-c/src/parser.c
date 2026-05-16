@@ -8,6 +8,8 @@ typedef struct {
   TokenVec *tokens;
   size_t index;
   ZDiag *diag;
+  Program *program;
+  size_t closure_count;
 } Parser;
 
 static void push_function(FunctionVec *vec, Function fun) {
@@ -173,6 +175,7 @@ static Token *expect_ident(Parser *parser, const char *message) {
 static Expr *parse_expr(Parser *parser);
 static StmtVec parse_block(Parser *parser);
 static void free_expr(Expr *expr);
+static Expr *parse_closure_literal(Parser *parser, Token *fun_token);
 
 static char *parse_type(Parser *parser) {
   if (match(parser, "[")) {
@@ -366,6 +369,10 @@ static Expr *new_expr(ExprKind kind, Token *token) {
 
 static Expr *parse_primary(Parser *parser) {
   Token *token = current(parser);
+  if (token->kind == TOK_KEYWORD && strcmp(token->text, "fun") == 0) {
+    parser->index++;
+    return parse_closure_literal(parser, token);
+  }
   if (match_kind(parser, TOK_IDENT)) {
     if (token->text[0] >= 'A' && token->text[0] <= 'Z' && check(parser, "{")) {
       parser->index++;
@@ -715,6 +722,221 @@ static StmtVec parse_block(Parser *parser) {
   return body;
 }
 
+typedef struct {
+  char *name;
+  int mode; // 0=value, 1=ref, 2=mutref
+  int line;
+  int column;
+} ClosureCapture;
+
+static void rewrite_captures_in_stmts(StmtVec *body, const ClosureCapture *captures, size_t capture_count);
+
+static bool name_matches_capture(const char *name, const ClosureCapture *captures, size_t capture_count) {
+  if (!name) return false;
+  for (size_t i = 0; i < capture_count; i++) {
+    if (captures[i].name && strcmp(captures[i].name, name) == 0) return true;
+  }
+  return false;
+}
+
+static void rewrite_captures_in_expr(Expr *expr, const ClosureCapture *captures, size_t capture_count) {
+  if (!expr) return;
+  if (expr->kind == EXPR_IDENT && name_matches_capture(expr->text, captures, capture_count)) {
+    char *field_name = expr->text;
+    Expr *self_ident = calloc(1, sizeof(Expr));
+    self_ident->kind = EXPR_IDENT;
+    self_ident->text = z_strdup("self");
+    self_ident->line = expr->line;
+    self_ident->column = expr->column;
+    expr->kind = EXPR_MEMBER;
+    expr->left = self_ident;
+    expr->text = field_name;
+    return;
+  }
+  rewrite_captures_in_expr(expr->left, captures, capture_count);
+  rewrite_captures_in_expr(expr->right, captures, capture_count);
+  for (size_t i = 0; i < expr->args.len; i++) rewrite_captures_in_expr(expr->args.items[i], captures, capture_count);
+  for (size_t i = 0; i < expr->fields.len; i++) rewrite_captures_in_expr(expr->fields.items[i].value, captures, capture_count);
+}
+
+static void rewrite_captures_in_stmts(StmtVec *body, const ClosureCapture *captures, size_t capture_count) {
+  if (!body) return;
+  for (size_t i = 0; i < body->len; i++) {
+    Stmt *stmt = body->items[i];
+    if (!stmt) continue;
+    rewrite_captures_in_expr(stmt->target, captures, capture_count);
+    rewrite_captures_in_expr(stmt->expr, captures, capture_count);
+    rewrite_captures_in_expr(stmt->range_end, captures, capture_count);
+    rewrite_captures_in_stmts(&stmt->then_body, captures, capture_count);
+    rewrite_captures_in_stmts(&stmt->else_body, captures, capture_count);
+    for (size_t arm_index = 0; arm_index < stmt->match_arms.len; arm_index++) {
+      rewrite_captures_in_expr(stmt->match_arms.items[arm_index].guard, captures, capture_count);
+      rewrite_captures_in_stmts(&stmt->match_arms.items[arm_index].body, captures, capture_count);
+    }
+  }
+}
+
+static char *closure_capture_placeholder_type(const ClosureCapture *capture) {
+  ZBuf buf;
+  zbuf_init(&buf);
+  zbuf_append(&buf, capture->mode == 0 ? "__cv@" : capture->mode == 1 ? "__cr@" : "__cm@");
+  zbuf_append(&buf, capture->name ? capture->name : "");
+  return buf.data;
+}
+
+static Expr *parse_closure_literal(Parser *parser, Token *fun_token) {
+  ClosureCapture *captures = NULL;
+  size_t capture_count = 0;
+  size_t capture_cap = 0;
+
+  if (match(parser, "[")) {
+    if (!match(parser, "]")) {
+      do {
+        ClosureCapture cap = {0};
+        Token *start = current(parser);
+        if (match(parser, "&")) {
+          if (match(parser, "mut")) {
+            cap.mode = 2;
+          } else {
+            cap.mode = 1;
+          }
+        } else {
+          cap.mode = 0;
+        }
+        Token *name = expect_ident(parser, "expected capture name");
+        if (!name) {
+          for (size_t i = 0; i < capture_count; i++) free(captures[i].name);
+          free(captures);
+          return NULL;
+        }
+        cap.name = z_strdup(name->text);
+        cap.line = start->line;
+        cap.column = start->column;
+        if (capture_count + 1 > capture_cap) {
+          capture_cap = capture_cap == 0 ? 4 : capture_cap * 2;
+          captures = realloc(captures, capture_cap * sizeof(ClosureCapture));
+        }
+        captures[capture_count++] = cap;
+      } while (match(parser, ","));
+      expect(parser, "]", "expected ']' after closure capture list");
+    }
+  }
+
+  ParamVec params = parse_params(parser);
+  expect(parser, "->", "expected return type after closure parameters");
+  char *return_type = parse_type(parser);
+  bool raises = false;
+  bool has_error_set = false;
+  ParamVec errors = {0};
+  if (match(parser, "raises")) {
+    raises = true;
+    if (check(parser, "{") &&
+        parser->tokens->items[parser->index + 1].text &&
+        parser->tokens->items[parser->index + 1].text[0] >= 'A' &&
+        parser->tokens->items[parser->index + 1].text[0] <= 'Z') {
+      has_error_set = true;
+      errors = parse_error_set(parser);
+    }
+  }
+  StmtVec body = parse_block(parser);
+
+  rewrite_captures_in_stmts(&body, captures, capture_count);
+
+  size_t closure_index = parser->closure_count++;
+  ZBuf shape_name_buf;
+  zbuf_init(&shape_name_buf);
+  zbuf_appendf(&shape_name_buf, "__zero_closure_%zu", closure_index);
+  char *shape_name = shape_name_buf.data;
+
+  Shape shape = {0};
+  shape.name = z_strdup(shape_name);
+  shape.layout = z_strdup("closure");
+  shape.is_public = false;
+  shape.line = fun_token->line;
+  shape.column = fun_token->column;
+
+  for (size_t i = 0; i < capture_count; i++) {
+    Param field = {0};
+    field.name = z_strdup(captures[i].name);
+    field.type = closure_capture_placeholder_type(&captures[i]);
+    field.line = captures[i].line;
+    field.column = captures[i].column;
+    push_param(&shape.fields, field);
+  }
+
+  Function call_method = {0};
+  call_method.name = z_strdup("call");
+  call_method.return_type = z_strdup(return_type);
+  call_method.raises = raises;
+  call_method.has_error_set = has_error_set;
+  call_method.errors = errors;
+  call_method.is_public = false;
+  call_method.line = fun_token->line;
+  call_method.column = fun_token->column;
+
+  Param self_param = {0};
+  self_param.name = z_strdup("self");
+  self_param.type = z_strdup("ref<Self>");
+  self_param.line = fun_token->line;
+  self_param.column = fun_token->column;
+  push_param(&call_method.params, self_param);
+  for (size_t i = 0; i < params.len; i++) {
+    Param copy = {0};
+    copy.name = z_strdup(params.items[i].name);
+    copy.type = z_strdup(params.items[i].type ? params.items[i].type : "Unknown");
+    copy.is_static = params.items[i].is_static;
+    copy.line = params.items[i].line;
+    copy.column = params.items[i].column;
+    push_param(&call_method.params, copy);
+  }
+  for (size_t i = 0; i < params.len; i++) {
+    free(params.items[i].name);
+    free(params.items[i].type);
+    free_expr(params.items[i].default_value);
+  }
+  free(params.items);
+
+  call_method.body = body;
+  push_method(&shape.methods, call_method);
+
+  push_shape(&parser->program->shapes, shape);
+
+  Expr *literal = new_expr(EXPR_SHAPE_LITERAL, fun_token);
+  literal->text = shape_name;
+  for (size_t i = 0; i < capture_count; i++) {
+    Expr *value = NULL;
+    Expr *ident = calloc(1, sizeof(Expr));
+    ident->kind = EXPR_IDENT;
+    ident->text = z_strdup(captures[i].name);
+    ident->line = captures[i].line;
+    ident->column = captures[i].column;
+    if (captures[i].mode == 0) {
+      value = ident;
+    } else {
+      Expr *borrow = calloc(1, sizeof(Expr));
+      borrow->kind = EXPR_BORROW;
+      borrow->mutable_borrow = captures[i].mode == 2;
+      borrow->left = ident;
+      borrow->line = captures[i].line;
+      borrow->column = captures[i].column;
+      value = borrow;
+    }
+    FieldInit init = {0};
+    init.name = z_strdup(captures[i].name);
+    init.value = value;
+    init.line = captures[i].line;
+    init.column = captures[i].column;
+    push_field_init(&literal->fields, init);
+  }
+  literal->closure_fn = NULL;
+
+  free(return_type);
+  for (size_t i = 0; i < capture_count; i++) free(captures[i].name);
+  free(captures);
+
+  return literal;
+}
+
 static Function parse_function(Parser *parser) {
   Token *start = current(parser);
   Function fun = {0};
@@ -935,8 +1157,8 @@ static Choice parse_choice(Parser *parser) {
 }
 
 Program z_parse(TokenVec *tokens, ZDiag *diag) {
-  Parser parser = {tokens, 0, diag};
   Program program = {0};
+  Parser parser = {tokens, 0, diag, &program, 0};
   while (current(&parser)->kind != TOK_EOF && diag->code == 0) {
     if (match(&parser, "use")) {
       while (current(&parser)->kind != TOK_EOF &&

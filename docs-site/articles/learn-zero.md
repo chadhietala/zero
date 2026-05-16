@@ -460,6 +460,37 @@ zero routes --json examples/web/hello
 
 The `wasm32-web` route report includes browser-safe capability restrictions, request/response surfaces, and bundle import facts for local runtime tests.
 
+## Write A Closure
+
+Closures are anonymous functions written with the `fun` keyword. The signature
+shape is identical to a named function — same `(params)`, same `-> Ret`, same
+optional `raises { ... }` — and an optional `[captures]` slot sits between
+`fun` and the parameter list:
+
+```zero
+let inc = fun(x: i32) -> i32 { return x + 1 }
+let r = inc(40)
+```
+
+Captures use the same `&` / `&mut` borrow forms as the rest of the language:
+
+```zero
+let bias: i32 = 10
+let bump = fun[bias](x: i32) -> i32 { return x + bias }
+let r = bump(40)
+```
+
+| Form | Captures as |
+| --- | --- |
+| `name` | by value (copy for primitives, move for `owned<T>`) |
+| `&name` | `ref<T>` |
+| `&mut name` | `mutref<T>` |
+
+Captured names must be a function parameter or a `let` binding with an explicit
+type annotation declared before the closure. `f(args)` is sugar for
+`f.call(args)` — closures are direct, monomorphized anonymous shapes with a
+`call` method, so there is no vtable, no allocation, and no hidden indirection.
+
 ## What To Read Next
 
 - The examples index lists examples in a learning order.

@@ -142,6 +142,27 @@ fun bump(point: mutref<Point>) -> Void {
 }
 ```
 
+## Closures
+
+Closures are anonymous functions written with the `fun` keyword. The signature
+mirrors a named function exactly. An optional `[captures]` slot uses the same
+`&` / `&mut` borrow forms as the rest of the language:
+
+```zero
+let inc = fun(x: i32) -> i32 { return x + 1 }
+
+let bias: i32 = 10
+let bump = fun[bias](x: i32) -> i32 { return x + bias }
+
+shape Counter { value: i32 }
+let mut c: Counter = Counter { value: 0 }
+let increment = fun[&mut c](n: i32) -> Void { c.value = c.value + n }
+```
+
+`f(args)` is sugar for `f.call(args)`. Each closure lowers to an anonymous
+shape with a `call` method. Captured names must be a function parameter or a
+`let` with an explicit type annotation declared before the closure.
+
 ## Generics
 
 ```zero

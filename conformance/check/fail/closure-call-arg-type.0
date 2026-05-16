@@ -1,0 +1,7 @@
+pub fun main(world: World) -> Void raises {
+    let inc = fun(x: i32) -> i32 { return x + 1 }
+    let r = inc("not an int")
+    if r == 0 {
+        check world.out.write("never\n")
+    }
+}

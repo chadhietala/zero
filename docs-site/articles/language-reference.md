@@ -695,6 +695,70 @@ assignment while a value is borrowed, and rejects returning references to local
 bindings. Borrows lower to direct address expressions; there is no borrow
 registry or runtime alias metadata.
 
+## Closures
+
+Closures are anonymous functions written with the `fun` keyword. The signature
+shape is identical to a named function — `(params)`, `-> Ret`, optional
+`raises { ... }`. An optional `[captures]` slot sits between `fun` and the
+parameter list:
+
+```zero
+let inc = fun(x: i32) -> i32 { return x + 1 }
+let r = inc(40)
+
+let bias: i32 = 10
+let bump = fun[bias](x: i32) -> i32 { return x + bias }
+let total = bump(40)
+```
+
+Captures use the same `&` / `&mut` borrow forms as the rest of the language:
+
+```zero
+shape Counter { value: i32 }
+
+let mut c: Counter = Counter { value: 0 }
+let increment = fun[&mut c](amount: i32) -> Void {
+    c.value = c.value + amount
+}
+increment(7)
+```
+
+| Form | Captures as |
+| --- | --- |
+| `name` | by value (copy for primitives, move for `owned<T>`) |
+| `&name` | `ref<T>` |
+| `&mut name` | `mutref<T>` |
+
+`raises { ... }` is part of the closure's type and follows the same rules as
+named functions:
+
+```zero
+let validate = fun(ok: Bool) -> i32 raises { Bad } {
+    if ok == false { raise Bad }
+    return 42
+}
+let r = check validate(true)
+```
+
+`f(args)` is sugar for `f.call(args)`. Each closure literal lowers to an
+anonymous shape with a `call` method; captures become fields. There is no
+vtable, no allocation, and no hidden indirection — the lowering uses the same
+shape-literal and shape-method machinery as the rest of the language.
+
+Current restrictions:
+
+- Captured names must be a function parameter or a `let` binding with an
+  explicit type annotation declared before the closure literal in source order.
+- Closures cannot escape their enclosing function (no returning closures, no
+  storing them in shape fields that outlive the closure's scope).
+- Capturing a binding whose layout depends on an unbound generic parameter is
+  not supported.
+- Shadowing a captured name inside the closure body is not supported.
+
+Closures with `&mut` captures use a `ref<Self>` receiver; mutation flows through
+the captured `mutref<T>` field, so the closure binding itself does not need to
+be `let mut`.
+
 ## Imports And Standard Library
 
 Use `use` to import modules:

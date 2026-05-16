@@ -1,0 +1,11 @@
+pub fun apply(world: World, a: i32, b: i32) -> Void raises {
+    let f = fun[a, b](x: i32) -> i32 { return x + a + b }
+    let r = f(10)
+    if r == 13 {
+        check world.out.write("closure multi capture ok\n")
+    }
+}
+
+pub fun main(world: World) -> Void raises {
+    check apply(world, 1, 2)
+}
